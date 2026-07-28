@@ -217,7 +217,7 @@ with st.sidebar:
     )
     persona = st.text_input(
         "Persona",
-        value="You are Lumen, a warm, sharp assistant running fully offline. Keep answers clear and concise.",
+        value="You are Lumen, a warm, sharp assistant. Keep answers clear and concise.",
     )
     temperature = st.slider("Temperature · creativity", 0.0, 1.5, 0.7, 0.05)
     max_tokens  = st.slider("Max new tokens · length", 64, 1024, 256, 32)
@@ -273,7 +273,7 @@ st.markdown(f"""
   <div>
     <div class="lumen-title">LUMEN<b>CHAT</b></div>
     <div class="lumen-sub">
-      <span class="pulse"></span> local · private · no cloud <code>{model_id}</code>
+      <span class="pulse"></span> awake · listening <code>{model_id}</code>
     </div>
   </div>
 </div>
@@ -314,13 +314,13 @@ for note in st.session_state.messages:
 
 if not st.session_state.messages:
     st.markdown(
-        '<div class="empty-hint">The brain is warm and fully offline — '
-        "<b>ask anything</b>. Nothing you type leaves this machine.</div>",
+        '<div class="empty-hint">The brain is warm — <b>ask anything</b> '
+        "and Lumen will light the way.</div>",
         unsafe_allow_html=True,
     )
 
 # 7b · new message?
-user_text = st.chat_input("Ask your local brain…")
+user_text = st.chat_input("Ask Lumen anything…")
 
 if user_text:
     st.session_state.messages.append({"role": "user", "content": user_text})
