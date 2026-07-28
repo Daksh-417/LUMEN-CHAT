@@ -3,6 +3,7 @@
 
 import html
 import queue
+import re
 import threading
 
 import streamlit as st
@@ -11,14 +12,20 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, TextStreamer
 
 st.set_page_config(page_title="LUMEN · local LLM chat", page_icon="◈", layout="centered")
 
-# avatars must be real emoji (Streamlit rejects plain glyphs like "D" / "◈")
-USER_AV = "🔥"   # amber · you
-BOT_AV  = "💠"   # aqua diamond · echoes the ◈ logo
+USER_AV = "🔥"   # you
+BOT_AV  = "💠"   # bot
+
+# any ChatML / control token that should never reach the screen
+_LEAK = re.compile(
+    r"<\|(?:(?:im_)?(?:start|end)|endoftext|end_of_text|eot_id|system|user|assistant|pad|eos)\|>"
+)
+def clean(text: str) -> str:
+    return _LEAK.sub("", text).strip()
 
 # ─────────────────────────── theme / ambient UI ───────────────────────────
 CSS = """
 @import url('https://fonts.googleapis.com/css2?family=Syne:wght@600;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
-:root{--ink:#0d1524;--line:rgba(148,180,226,.14);--aqua:#39e0c8;--amber:#ffb454;--text:#e8eefb;--muted:#8ba1c0;}
+:root{--line:rgba(148,180,226,.14);--aqua:#39e0c8;--amber:#ffb454;--text:#e8eefb;--muted:#8ba1c0;}
 html,body,[class*="css"]{font-family:'IBM Plex Sans',sans-serif;color:var(--text);}
 h1,h2,h3{font-family:'Syne',sans-serif;}
 
@@ -37,25 +44,13 @@ h1,h2,h3{font-family:'Syne',sans-serif;}
 @keyframes gridDrift{to{background-position:0 44px,44px 0}}
 @keyframes rise{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 @keyframes spin{to{transform:rotate(360deg)}}
-@keyframes pulse{50%{opacity:.35}}
 @keyframes bounce{30%{transform:translateY(-7px);opacity:.5}}
 @keyframes blink{50%{opacity:0}}
-@keyframes eq{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1)}}
 
-.topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 2px 20px;animation:rise .6s ease both;}
+.topbar{padding:4px 2px 22px;animation:rise .6s ease both;}
 .brand{font-family:'Syne';font-weight:800;font-size:clamp(26px,3.4vw,40px);letter-spacing:.04em;}
 .brand .logo{color:var(--aqua);display:inline-block;animation:spin 9s linear infinite;margin-right:8px;}
 .brand .thin{color:var(--amber);font-weight:600;}
-
-/* live equalizer — replaces the old header pill, pure-CSS motion */
-.eq{display:flex;align-items:flex-end;gap:3px;height:18px;padding:9px 15px;border:1px solid var(--line);
-  border-radius:999px;background:rgba(18,29,49,.6);transition:.3s;}
-.eq:hover{border-color:var(--aqua);transform:translateY(-2px);}
-.eq i{display:block;width:3px;border-radius:2px;background:var(--aqua);transform-origin:bottom;animation:eq 1s ease-in-out infinite;}
-.eq i:nth-child(1){height:45%;animation-delay:0s}
-.eq i:nth-child(2){height:85%;background:var(--amber);animation-delay:.2s}
-.eq i:nth-child(3){height:55%;animation-delay:.4s}
-.eq i:nth-child(4){height:95%;animation-delay:.1s}
 
 .hint{font-family:'IBM Plex Mono';font-size:12.5px;letter-spacing:.14em;color:var(--muted);
   text-align:center;padding:34px 0 8px;animation:rise .8s ease both;}
@@ -84,6 +79,7 @@ h1,h2,h3{font-family:'Syne',sans-serif;}
   border:1px solid var(--line)!important;color:var(--text)!important;border-radius:10px!important;transition:border .25s,box-shadow .25s;}
 [data-testid="stTextInput"] input:focus,[data-testid="stTextArea"] textarea:focus{border-color:var(--aqua)!important;box-shadow:0 0 0 3px rgba(57,224,200,.12)!important;}
 [data-baseweb="slider"] [role="slider"]{background:var(--aqua)!important;border-color:var(--aqua)!important;}
+[data-testid="stExpander"]{background:rgba(18,29,49,.5);border:1px solid var(--line);border-radius:12px;}
 
 div[data-testid="stButton"]>button,[data-testid="stDownloadButton"]>button{width:100%;background:transparent;
   border:1px solid var(--line);color:var(--text);border-radius:10px;font-weight:600;transition:.25s;}
@@ -104,9 +100,9 @@ CARET = '<span class="caret">▍</span>'
 
 # ─────────────────────────── model plumbing ───────────────────────────
 class QueueStreamer(TextStreamer):
-    """Pushes decoded tokens into a queue so Streamlit can render them live."""
+    """Decoded tokens → queue, with special/control tokens hidden."""
     def __init__(self, tokenizer):
-        super().__init__(tokenizer, skip_prompt=True)
+        super().__init__(tokenizer, skip_prompt=True, skip_special_tokens=True)
         self.q = queue.Queue()
         self.error = None
 
@@ -115,23 +111,32 @@ class QueueStreamer(TextStreamer):
         if stream_end:
             self.q.put(None)
 
+def _stop_ids(tok):
+    ids = {tok.eos_token_id}
+    for t in ["<|im_end|>", "<|endoftext|>", "<|eot_id|>", "<|end_of_text|>"]:
+        i = tok.convert_tokens_to_ids(t)
+        if i is not None and i != tok.unk_token_id:
+            ids.add(i)
+    return sorted(ids)
+
 @st.cache_resource(show_spinner=False)
 def load_model(model_id):
     tok = AutoTokenizer.from_pretrained(model_id)
     mdl = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype="auto", device_map="auto")
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
-    return tok, mdl
+    return tok, mdl, _stop_ids(tok)
 
 def build_prompt(tok, messages):
     if getattr(tok, "chat_template", None):
         return tok.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
     return "\n".join(f"{m['role']}: {m['content']}" for m in messages) + "\nassistant:"
 
-def start_generation(tok, mdl, messages, temp, top_p, max_new):
+def start_generation(tok, mdl, stop_ids, messages, temp, top_p, max_new):
     streamer = QueueStreamer(tok)
     inputs = tok(build_prompt(tok, messages), return_tensors="pt").to(next(mdl.parameters()).device)
-    kwargs = dict(max_new_tokens=max_new, pad_token_id=tok.eos_token_id, streamer=streamer)
+    kwargs = dict(max_new_tokens=max_new, pad_token_id=tok.pad_token_id,
+                  eos_token_id=stop_ids, streamer=streamer)
     if temp > 0:
         kwargs.update(do_sample=True, temperature=temp, top_p=top_p)
     def _run():
@@ -144,37 +149,41 @@ def start_generation(tok, mdl, messages, temp, top_p, max_new):
     threading.Thread(target=_run, daemon=True).start()
     return streamer
 
-# ─────────────────────────── header + sidebar ───────────────────────────
-st.markdown("""
-<div class="topbar">
-  <div class="brand"><span class="logo">◈</span>LUMEN<span class="thin">CHAT</span></div>
-  <div class="eq" title="engine active"><i></i><i></i><i></i><i></i></div>
-</div>""", unsafe_allow_html=True)
+# ─────────────────────────── header ───────────────────────────
+st.markdown('<div class="topbar"><div class="brand">'
+            '<span class="logo">◈</span>LUMEN<span class="thin">CHAT</span></div></div>',
+            unsafe_allow_html=True)
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
 
+# ─────────────────────────── sidebar (slim) ───────────────────────────
 with st.sidebar:
-    st.markdown('<div class="side-title">CONTROL DECK</div>', unsafe_allow_html=True)
+    st.markdown('<div class="side-title">SETTINGS</div>', unsafe_allow_html=True)
     model_id = st.text_input("Model", value="Qwen/Qwen2.5-0.5B-Instruct",
-                             help="Any HF causal-LM. Small picks: TinyLlama-1.1B-Chat-v1.0, microsoft/Phi-3-mini-4k-instruct")
-    temp = st.slider("Temperature", 0.0, 1.5, 0.7, 0.05)
-    top_p = st.slider("Top-p", 0.1, 1.0, 0.9, 0.05)
-    max_new = st.slider("Max new tokens", 32, 1024, 256, 32)
-    system = st.text_area("System prompt", "You are a helpful, concise assistant.", height=90)
+                             help="Any HF chat model, e.g. TinyLlama-1.1B-Chat-v1.0, microsoft/Phi-3-mini-4k-instruct")
+
+    with st.expander("sampling & persona", expanded=False):
+        temp = st.slider("Temperature", 0.0, 1.5, 0.7, 0.05)
+        top_p = st.slider("Top-p", 0.1, 1.0, 0.9, 0.05)
+        max_new = st.slider("Max new tokens", 32, 1024, 256, 32)
+        system = st.text_area("System prompt", "You are a helpful, concise assistant.", height=90)
+    if "system" not in dir():           # defaults if expander never opened
+        temp, top_p, max_new, system = 0.7, 0.9, 256, "You are a helpful, concise assistant."
+
     st.divider()
     c1, c2 = st.columns(2)
-    if c1.button("✕ clear chat"):
+    if c1.button("✕ clear"):
         st.session_state.messages = []
         st.rerun()
-    transcript = "\n".join([f"**{m['role']}**: {m['content']}\n" for m in st.session_state.messages])
+    transcript = "\n".join(f"**{m['role']}**: {m['content']}\n" for m in st.session_state.messages)
     c2.download_button("⬇ export", transcript, file_name="lumen-chat.md", mime="text/markdown")
+
     loaded = st.session_state.get("loaded_model")
     device = st.session_state.get("device", "—")
-    st.markdown(f"""<div class="stats">
-        model&nbsp;&nbsp;<b>{loaded.split('/')[-1] if loaded else 'not loaded'}</b><br>
-        device&nbsp;&nbsp;<b>{device}</b><br>
-        turns&nbsp;&nbsp;&nbsp;<b>{len(st.session_state.messages)}</b></div>""", unsafe_allow_html=True)
+    st.markdown(f'<div class="stats">model&nbsp;&nbsp;<b>{loaded.split("/")[-1] if loaded else "—"}</b><br>'
+                f'device&nbsp;&nbsp;<b>{device}</b><br>turns&nbsp;&nbsp;&nbsp;<b>{len(st.session_state.messages)}</b></div>',
+                unsafe_allow_html=True)
 
 # ─────────────────────────── history ───────────────────────────
 if not st.session_state.messages:
@@ -194,26 +203,29 @@ if prompt := st.chat_input("Message LUMEN…"):
     with st.chat_message("user", avatar=USER_AV):
         st.markdown(f'<div class="user-msg">{html.escape(prompt)}</div>', unsafe_allow_html=True)
 
-    # lazy-load model (cached; swap model_id in sidebar to hot-swap)
     if st.session_state.get("loaded_model") != model_id:
         with st.status(f"⚡ loading {model_id}…", expanded=True) as s:
-            tok, mdl = load_model(model_id)
-            st.session_state.tok, st.session_state.mdl = tok, mdl
+            tok, mdl, stop_ids = load_model(model_id)
+            st.session_state.tok, st.session_state.mdl, st.session_state.stop_ids = tok, mdl, stop_ids
             st.session_state.loaded_model = model_id
             st.session_state.device = str(next(mdl.parameters()).device)
             s.update(label=f"{model_id.split('/')[-1]} ready on {st.session_state.device}", state="complete")
-    tok, mdl = st.session_state.tok, st.session_state.mdl
+    tok, mdl, stop_ids = st.session_state.tok, st.session_state.mdl, st.session_state.stop_ids
 
     convo = [{"role": "system", "content": system}] + st.session_state.messages
 
     with st.chat_message("assistant", avatar=BOT_AV):
         ph = st.empty()
-        ph.markdown(DOTS, unsafe_allow_html=True)          # thinking dots
-        streamer = start_generation(tok, mdl, convo, temp, top_p, max_new)
+        ph.markdown(DOTS, unsafe_allow_html=True)
+        streamer = start_generation(tok, mdl, stop_ids, convo, temp, top_p, max_new)
         reply = ""
-        for piece in iter(streamer.q.get, None):           # token-by-token stream
+        for piece in iter(streamer.q.get, None):
+            piece = clean(piece)
+            if not piece:
+                continue
             reply += piece
             ph.markdown(html.escape(reply) + CARET, unsafe_allow_html=True)
+        reply = clean(reply)
         ph.markdown(html.escape(reply) if reply else "_no response_")
         if streamer.error:
             st.error(f"Generation failed: {streamer.error}")
