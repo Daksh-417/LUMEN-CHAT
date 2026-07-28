@@ -1,6 +1,5 @@
 # app.py — LUMEN · local pretrained LLM chat with live streaming UI
-# pip install streamlit transformers torch accelerate
-# run: streamlit run app.py
+# pip install -r requirements.txt  ·  run: streamlit run app.py
 
 import html
 import queue
@@ -11,6 +10,10 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer, TextStreamer
 
 st.set_page_config(page_title="LUMEN · local LLM chat", page_icon="◈", layout="centered")
+
+# avatars must be real emoji (Streamlit rejects plain glyphs like "D" / "◈")
+USER_AV = "🔥"   # amber · you
+BOT_AV  = "💠"   # aqua diamond · echoes the ◈ logo
 
 # ─────────────────────────── theme / ambient UI ───────────────────────────
 CSS = """
@@ -37,16 +40,22 @@ h1,h2,h3{font-family:'Syne',sans-serif;}
 @keyframes pulse{50%{opacity:.35}}
 @keyframes bounce{30%{transform:translateY(-7px);opacity:.5}}
 @keyframes blink{50%{opacity:0}}
+@keyframes eq{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1)}}
 
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:4px 2px 20px;animation:rise .6s ease both;}
 .brand{font-family:'Syne';font-weight:800;font-size:clamp(26px,3.4vw,40px);letter-spacing:.04em;}
 .brand .logo{color:var(--aqua);display:inline-block;animation:spin 9s linear infinite;margin-right:8px;}
 .brand .thin{color:var(--amber);font-weight:600;}
-.pill{font-family:'IBM Plex Mono';font-size:12px;color:var(--muted);border:1px solid var(--line);
-  padding:7px 14px;border-radius:999px;display:flex;gap:9px;align-items:center;background:rgba(18,29,49,.6);
-  transition:.3s;white-space:nowrap;}
-.pill:hover{border-color:var(--aqua);color:var(--text);transform:translateY(-2px);}
-.pill .dot{width:8px;height:8px;border-radius:50%;background:var(--aqua);box-shadow:0 0 10px var(--aqua);animation:pulse 1.8s infinite;}
+
+/* live equalizer — replaces the old header pill, pure-CSS motion */
+.eq{display:flex;align-items:flex-end;gap:3px;height:18px;padding:9px 15px;border:1px solid var(--line);
+  border-radius:999px;background:rgba(18,29,49,.6);transition:.3s;}
+.eq:hover{border-color:var(--aqua);transform:translateY(-2px);}
+.eq i{display:block;width:3px;border-radius:2px;background:var(--aqua);transform-origin:bottom;animation:eq 1s ease-in-out infinite;}
+.eq i:nth-child(1){height:45%;animation-delay:0s}
+.eq i:nth-child(2){height:85%;background:var(--amber);animation-delay:.2s}
+.eq i:nth-child(3){height:55%;animation-delay:.4s}
+.eq i:nth-child(4){height:95%;animation-delay:.1s}
 
 .hint{font-family:'IBM Plex Mono';font-size:12.5px;letter-spacing:.14em;color:var(--muted);
   text-align:center;padding:34px 0 8px;animation:rise .8s ease both;}
@@ -139,7 +148,7 @@ def start_generation(tok, mdl, messages, temp, top_p, max_new):
 st.markdown("""
 <div class="topbar">
   <div class="brand"><span class="logo">◈</span>LUMEN<span class="thin">CHAT</span></div>
-  <div class="pill"><span class="dot"></span>local · pretrained · streaming</div>
+  <div class="eq" title="engine active"><i></i><i></i><i></i><i></i></div>
 </div>""", unsafe_allow_html=True)
 
 if "messages" not in st.session_state:
@@ -173,7 +182,7 @@ if not st.session_state.messages:
                 unsafe_allow_html=True)
 
 for m in st.session_state.messages:
-    with st.chat_message(m["role"], avatar="D" if m["role"] == "user" else "◈"):
+    with st.chat_message(m["role"], avatar=USER_AV if m["role"] == "user" else BOT_AV):
         if m["role"] == "user":
             st.markdown(f'<div class="user-msg">{html.escape(m["content"])}</div>', unsafe_allow_html=True)
         else:
@@ -182,7 +191,7 @@ for m in st.session_state.messages:
 # ─────────────────────────── chat loop ───────────────────────────
 if prompt := st.chat_input("Message LUMEN…"):
     st.session_state.messages.append({"role": "user", "content": prompt})
-    with st.chat_message("user", avatar="D"):
+    with st.chat_message("user", avatar=USER_AV):
         st.markdown(f'<div class="user-msg">{html.escape(prompt)}</div>', unsafe_allow_html=True)
 
     # lazy-load model (cached; swap model_id in sidebar to hot-swap)
@@ -197,7 +206,7 @@ if prompt := st.chat_input("Message LUMEN…"):
 
     convo = [{"role": "system", "content": system}] + st.session_state.messages
 
-    with st.chat_message("assistant", avatar="◈"):
+    with st.chat_message("assistant", avatar=BOT_AV):
         ph = st.empty()
         ph.markdown(DOTS, unsafe_allow_html=True)          # thinking dots
         streamer = start_generation(tok, mdl, convo, temp, top_p, max_new)
