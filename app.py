@@ -302,34 +302,15 @@ def think(history):
 
 THINKING = '<div class="thinking"><span></span><span></span><span></span></div>'
 
-# 7a · replay everything remembered so far
-for note in st.session_state.messages:
-    glyph = "◈" if note["role"] == "assistant" else "✧"
-    with st.chat_message(note["role"], avatar=glyph):
-        st.markdown(note["content"])
+# Streamlit only accepts real emojis (or image URLs) as avatars —
+# symbols like ◈ / ✧ make it crash, so we use the closest emoji twins.
+AVATAR = {"assistant": "💠", "user": "🧑‍🚀"}
 
-if not st.session_state.messages:
-    st.markdown(
-        '<div class="empty-hint">The brain is warm and fully offline — '
-        "<b>ask anything</b>. Nothing you type leaves this machine.</div>",
-        unsafe_allow_html=True,
-    )
+# 7a · replay loop
+with st.chat_message(note["role"], avatar=AVATAR[note["role"]]):
 
-# 7b · new message?
-user_text = st.chat_input("Ask your local brain…")
+# 7b · user bubble
+with st.chat_message("user", avatar=AVATAR["user"]):
 
-if user_text:
-    st.session_state.messages.append({"role": "user", "content": user_text})
-    with st.chat_message("user", avatar="✧"):
-        st.markdown(user_text)
-
-    slot = st.chat_message("assistant", avatar="◈").empty()
-    slot.markdown(THINKING, unsafe_allow_html=True)     # dots while the brain works
-
-    try:
-        reply = think(st.session_state.messages)
-    except Exception as error:
-        reply = f"⚠️ Generation hiccup: `{error}`"
-
-    slot.markdown(reply)                                # dots → real answer
-    st.session_state.messages.append({"role": "assistant", "content": reply})
+# 7b · assistant bubble
+slot = st.chat_message("assistant", avatar=AVATAR["assistant"]).empty()
